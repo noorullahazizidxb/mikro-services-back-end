@@ -11,6 +11,10 @@ service UserService {
 
 message GetUserRequest {
   string user_id = 1;
+  // Orders per page, at most 500. 0 or unset returns every order.
+  int32 orders_page_size = 2;
+  // next_orders_page_token of the previous page; empty for the first.
+  string orders_page_token = 3;
 }
 
 message UserResponse {
@@ -18,4 +22,6 @@ message UserResponse {
   string name = 2;
   string email = 3;
   repeated order.Order orders = 4; // Reference the Order type from order.proto
+  // Empty when there are no more orders.
+  string next_orders_page_token = 5;
 }

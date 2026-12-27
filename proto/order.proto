@@ -16,8 +16,14 @@ service OrderService {
 
 message GetOrdersByUserRequest {
   string userId = 1;
+  // Orders per page, at most 500. 0 or unset returns every order.
+  int32 pageSize = 2;
+  // nextPageToken of the previous page; empty for the first.
+  string pageToken = 3;
 }
 
 message GetOrdersByUserResponse {
   repeated Order orders = 1;
+  // Empty when there are no more orders.
+  string nextPageToken = 2;
 }

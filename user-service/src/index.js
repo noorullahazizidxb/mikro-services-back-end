@@ -1,49 +1,35 @@
-require('dotenv').config();
-const { connectMongo } = require('./config/mongo');
-const startGrpcServer = require('./grpc/server');
-const logger = require('./config/logger');
-const amqplib = require('amqplib');
+const mongoose = require('mongoose');
+const { z } = require('zod');
+const { baseEnv, connectMongo, createServer, loadConfig, port, run, secret } = require('@mikro/shared');
+const { userServiceOptions } = require('./app');
+const { userRepository } = require('./repository');
+const { connectRabbitMQ } = require('./rabbitmq');
 
-const connectRabbitMQ = async (retries = 5, delay = 5000) => {
-    const rabbitUri = process.env.RABBITMQ_URI?.trim(); // Ensure no trailing spaces
-    logger.info(`RabbitMQ URI: ${rabbitUri}`);
-    if (!rabbitUri) {
-        logger.error('RabbitMQ URI is not defined');
-        throw new Error('RabbitMQ URI is not defined');
-    }
+const envSchema = baseEnv.extend({
+  PORT: port(4801),
+  MONGO_URI: z.string({ error: 'is required' }),
+  RABBITMQ_URI: z.string().trim().optional(),
+  INTERNAL_API_TOKEN: secret,
+});
 
-    for (let attempt = 1; attempt <= retries; attempt++) {
-        try {
-            const connection = await amqplib.connect(rabbitUri);
-            logger.info('Connected to RabbitMQ');
-            return connection;
-        } catch (error) {
-            if (error.code === 'ECONNREFUSED') {
-                logger.error(`RabbitMQ connection refused. Attempt ${attempt} of ${retries}. Retrying in ${delay / 1000} seconds...`);
-                logger.error('Ensure RabbitMQ is running and accessible at the specified URI.');
-                logger.error('To start RabbitMQ, use the command: rabbitmq-server');
-                logger.error('Check RabbitMQ logs for more details: /var/log/rabbitmq/rabbitmq.log');
-            } else {
-                logger.error('RabbitMQ error:', error);
-            }
+run('user-service', async (logger) => {
+  const config = loadConfig(envSchema);
+  const server = createServer(
+    userServiceOptions({ repository: userRepository, logger, internalToken: config.INTERNAL_API_TOKEN }),
+  );
+  await connectMongo(mongoose, config.MONGO_URI, { logger, onChange: server.setServing });
 
-            if (attempt < retries) {
-                await new Promise((resolve) => setTimeout(resolve, delay)); // Wait before retrying
-            } else {
-                logger.error('All RabbitMQ connection attempts failed.');
-                throw error;
-            }
-        }
-    }
-};
+  // Nothing is published yet, so the broker must not hold up user lookups.
+  const broker = config.RABBITMQ_URI ? connectRabbitMQ(config.RABBITMQ_URI, { logger }) : undefined;
+  if (!broker) logger.info('RABBITMQ_URI is not set: running without a message broker');
 
-(async () => {
-    await connectMongo(process.env.MONGO_URI);
-    try {
-        await connectRabbitMQ();
-    } catch (error) {
-        logger.error('Failed to connect to RabbitMQ:', error);
-        process.exit(1); // Exit the process if RabbitMQ connection fails
-    }
-    startGrpcServer(process.env.PORT);
-})();
+  const boundPort = await server.listen(config.PORT);
+  server.setServing(true);
+  logger.info('listening', { port: boundPort });
+
+  return async () => {
+    await server.shutdown();
+    await broker?.close();
+    await mongoose.disconnect();
+  };
+});

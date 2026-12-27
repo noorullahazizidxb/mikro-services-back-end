@@ -1,0 +1,39 @@
+{
+  "name": "mikro-services-back-end",
+  "version": "1.0.0",
+  "private": true,
+  "license": "SEE LICENSE IN LICENSE",
+  "engines": {
+    "node": ">=22"
+  },
+  "workspaces": [
+    "shared",
+    "gateway-service",
+    "user-service",
+    "order-service"
+  ],
+  "scripts": {
+    "setup": "node scripts/setup-env.js",
+    "dev": "npm run setup && docker compose up --build",
+    "start": "npm run setup && docker compose up -d --build --wait",
+    "stop": "docker compose stop",
+    "seed": "docker compose exec user-service node src/seed.js && docker compose exec order-service node src/seed.js",
+    "token": "node scripts/token.js",
+    "smoke": "node scripts/smoke.js",
+    "load": "node scripts/load.js",
+    "test": "node --test --test-timeout=30000 --test-force-exit \"**/test/**/*.test.js\"",
+    "test:db": "node scripts/test-db.js",
+    "lint": "eslint .",
+    "typecheck": "tsc -p jsconfig.json",
+    "check": "npm run lint && npm run typecheck && npm test"
+  },
+  "devDependencies": {
+    "@eslint/js": "^10.0.1",
+    "@types/amqplib": "^0.10.8",
+    "@types/jsonwebtoken": "^9.0.10",
+    "@types/node": "^22.20.8",
+    "eslint": "^10.17.0",
+    "globals": "^17.15.1",
+    "typescript": "^5.9.3"
+  }
+}

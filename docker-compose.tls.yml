@@ -1,0 +1,9 @@
+# TLS for clients of the gateway. Put cert.pem and key.pem in ./certs (ignored by Git), then:
+#   docker compose -f docker-compose.yml -f docker-compose.tls.yml up -d --build --wait
+services:
+  gateway:
+    environment:
+      TLS_CERT_FILE: /certs/cert.pem
+      TLS_KEY_FILE: /certs/key.pem
+    volumes:
+      - ./certs:/certs:ro

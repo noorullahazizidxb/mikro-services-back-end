@@ -1,0 +1,85 @@
+name: devminds-mikro
+
+# Secrets come from .env in this folder; `npm run setup` creates it.
+# Only the gateway and MongoDB are published, and only on this machine.
+x-service: &service
+  restart: unless-stopped
+  init: true
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: [no-new-privileges:true]
+
+services:
+  gateway:
+    <<: *service
+    container_name: devminds-mikro-gateway
+    build: { context: ., dockerfile: gateway-service/Dockerfile }
+    environment:
+      PORT: 4800
+      USER_SERVICE_HOST: user-service:4801
+      ORDER_SERVICE_HOST: order-service:4802
+      JWT_SECRET: ${JWT_SECRET:?run `npm run setup` or set JWT_SECRET in .env}
+      INTERNAL_API_TOKEN: ${INTERNAL_API_TOKEN:?run `npm run setup` or set INTERNAL_API_TOKEN in .env}
+    ports: ["127.0.0.1:4800:4800"]
+    depends_on:
+      user-service: { condition: service_healthy }
+      order-service: { condition: service_healthy }
+
+  user-service:
+    <<: *service
+    container_name: devminds-mikro-user
+    build: { context: ., dockerfile: user-service/Dockerfile }
+    environment:
+      PORT: 4801
+      MONGO_URI: mongodb://mongo:27017/users
+      # Empty means no broker.
+      RABBITMQ_URI: ${RABBITMQ_URI:-}
+      INTERNAL_API_TOKEN: ${INTERNAL_API_TOKEN:?set INTERNAL_API_TOKEN in .env}
+    depends_on:
+      mongo: { condition: service_healthy }
+
+  order-service:
+    <<: *service
+    container_name: devminds-mikro-order
+    build: { context: ., dockerfile: order-service/Dockerfile }
+    environment:
+      PORT: 4802
+      MONGO_URI: mongodb://mongo:27017/orders
+      INTERNAL_API_TOKEN: ${INTERNAL_API_TOKEN:?set INTERNAL_API_TOKEN in .env}
+    depends_on:
+      mongo: { condition: service_healthy }
+
+  mongo:
+    image: mongo:7
+    container_name: devminds-mikro-mongo
+    restart: unless-stopped
+    # No database password: reachable only from this machine and the Compose network.
+    ports: ["127.0.0.1:27019:27017"]
+    volumes: [mongo-data:/data/db]
+    healthcheck:
+      test: ["CMD", "mongosh", "--quiet", "--eval", "db.adminCommand('ping').ok"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
+  rabbitmq:
+    profiles: [broker]
+    image: rabbitmq:4-alpine
+    container_name: devminds-mikro-rabbitmq
+    # The data directory is named after the host. Without this, a recreated container starts empty.
+    hostname: rabbitmq
+    restart: unless-stopped
+    environment:
+      RABBITMQ_DEFAULT_USER: mikro
+      RABBITMQ_DEFAULT_PASS: ${RABBITMQ_PASSWORD:-}
+    volumes: [rabbitmq-data:/var/lib/rabbitmq]
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "-q", "check_port_connectivity"]
+      interval: 10s
+      timeout: 10s
+      start_period: 30s
+      retries: 10
+
+volumes:
+  mongo-data:
+  rabbitmq-data:

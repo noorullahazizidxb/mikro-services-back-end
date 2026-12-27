@@ -1,75 +1,49 @@
-require('dotenv').config();
-const grpc = require('@grpc/grpc-js');
-const protoLoader = require('@grpc/proto-loader');
-const path = require('path');
-const logger = require('./logger');
+const { z } = require('zod');
+const { baseEnv, createServer, loadConfig, loadTls, port, run, secret } = require('@mikro/shared');
+const { createClients, gatewayServiceOptions, monitorUpstreams } = require('./app');
 
-// Load user.proto
-const userProtoPath = path.join(__dirname, '../../proto/user.proto');
-const userPackageDefinition = protoLoader.loadSync(userProtoPath, {
-  keepCase: true,
-  longs: String,
-  enums: String,
-  defaults: true,
-  oneofs: true,
-});
-const userProto = grpc.loadPackageDefinition(userPackageDefinition).user;
-
-// Load order.proto
-const orderProtoPath = path.join(__dirname, '../../proto/order.proto');
-const orderPackageDefinition = protoLoader.loadSync(orderProtoPath, {
-  keepCase: true,
-  longs: String,
-  enums: String,
-  defaults: true,
-  oneofs: true,
-});
-const orderProto = grpc.loadPackageDefinition(orderPackageDefinition).order;
-
-// Create gRPC clients for user-service and order-service
-const userClient = new userProto.UserService(
-  process.env.USER_SERVICE_HOST,
-  grpc.credentials.createInsecure()
-);
-
-const orderClient = new orderProto.OrderService(
-  process.env.ORDER_SERVICE_HOST,
-  grpc.credentials.createInsecure()
-);
-
-const server = new grpc.Server();
-
-server.addService(userProto.UserService.service, {
-  GetUser: (call, callback) => {
-    const { user_id } = call.request;
-
-    // Fetch user details from user-service
-    userClient.GetUser({ user_id }, (err, userResponse) => {
-      if (err) {
-        logger.error('Error fetching user:', err.message);
-        return callback(err);
-      }
-
-      // Fetch orders for the user from order-service
-      orderClient.GetOrdersByUser({ userId: user_id }, (orderErr, orderResponse) => {
-        if (orderErr) {
-          logger.error('Error fetching orders:', orderErr.message);
-          return callback(orderErr);
-        }
-
-        // Combine user details with orders
-        const combinedResponse = {
-          ...userResponse,
-          orders: orderResponse.orders || [],
-        };
-
-        callback(null, combinedResponse);
-      });
-    });
-  },
+const address = z.string({ error: 'is required' });
+const envSchema = baseEnv.extend({
+  PORT: port(4800),
+  USER_SERVICE_HOST: address,
+  ORDER_SERVICE_HOST: address,
+  JWT_SECRET: secret,
+  INTERNAL_API_TOKEN: secret,
+  // Set both to serve TLS to clients.
+  TLS_CERT_FILE: z.string().optional(),
+  TLS_KEY_FILE: z.string().optional(),
+  UPSTREAM_TIMEOUT_MS: z.coerce.number().int().min(100).max(60_000).default(3000),
 });
 
-server.bindAsync(`0.0.0.0:${process.env.PORT}`, grpc.ServerCredentials.createInsecure(), () => {
-  server.start();
-  logger.info(`Gateway service running on port ${process.env.PORT}`);
+run('gateway-service', async (logger) => {
+  const config = loadConfig(envSchema);
+  const addresses = [config.USER_SERVICE_HOST, config.ORDER_SERVICE_HOST];
+  const clients = createClients({ userHost: addresses[0], orderHost: addresses[1] });
+  const tls = loadTls(config.TLS_CERT_FILE, config.TLS_KEY_FILE);
+  const server = createServer({
+    tls,
+    ...gatewayServiceOptions({
+      clients,
+      logger,
+      jwtSecret: config.JWT_SECRET,
+      internalToken: config.INTERNAL_API_TOKEN,
+      timeoutMs: config.UPSTREAM_TIMEOUT_MS,
+    }),
+  });
+
+  const boundPort = await server.listen(config.PORT);
+  logger.info('listening', { port: boundPort, tls: Boolean(tls) });
+  const stopMonitoring = monitorUpstreams({
+    addresses,
+    onChange: (serving) => {
+      logger.info(serving ? 'upstreams are serving' : 'an upstream is not serving');
+      server.setServing(serving);
+    },
+  });
+
+  return async () => {
+    stopMonitoring();
+    await server.shutdown();
+    clients.close();
+  };
 });
